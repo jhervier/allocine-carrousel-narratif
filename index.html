@@ -285,8 +285,8 @@ details.fold>summary:hover{color:var(--fg)}
         <summary title="Aide et raccourcis" aria-label="Aide et raccourcis"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M6.4 6.3a1.7 1.7 0 0 1 3.2.6c0 1.1-1.6 1.4-1.6 2.4"/><path d="M8 11.4v.1"/></svg></summary>
         <div class="pop">
           <p><b>Recadrer</b> : glisse sur l'aperçu, molette ou deux doigts pour zoomer. En split, clique sur une moitié pour choisir sa photo.</p>
-          <p><b>Rond</b> : glisse dedans pour recadrer son image, molette pour zoomer, <b>Alt</b> + glisser (ou « Déplacer le rond ») pour le déplacer.</p>
-          <p><b>Inser</b> ou Alt+N : nouvelle slide · <b>Suppr</b> : supprimer</p>
+          <p><b>Rond</b> : glisse dedans pour recadrer son image, molette pour zoomer, <b>Alt</b> + glisser (ou « Déplacer le rond ») pour le déplacer, <b>Alt</b> + molette (ou « Taille cercle ») pour l'agrandir ou le réduire ; le contour garde la même épaisseur.</p>
+          <p><b>Inser</b> ou Alt+N : nouvelle slide · <b>Alt+C</b> : dupliquer · <b>Suppr</b> : supprimer</p>
           <p style="margin:0"><b>Ctrl+Z</b> annuler · <b>Ctrl+Maj+Z</b> rétablir</p>
         </div>
       </details>
@@ -488,7 +488,8 @@ details.fold>summary:hover{color:var(--fg)}
         <input type="url" id="rondUrl" placeholder="ou colle une image (Ctrl+V) ou un lien" inputmode="url" autocomplete="off" aria-label="Lien de l'image du rond">
         <button type="button" id="rondUrlLoad">Charger</button>
       </div>
-      <div class="sl" id="rondZoomSl" style="margin-top:12px" hidden><span class="lbl">Zoom</span><output id="o_rzoom">100 %</output><input type="range" id="rondZoom" min="100" max="400" step="0.1" value="100" aria-label="Zoom de l'image du rond"></div>
+      <div class="sl" id="rondSizeSl" style="margin-top:12px" title="Taille du rond (ou Alt + molette sur le rond) ; l'épaisseur du contour jaune ne change pas" hidden><span class="lbl">Taille cercle</span><output id="o_rsize">100 %</output><input type="range" id="rondSize" min="50" max="200" step="1" value="100" aria-label="Taille cercle"></div>
+      <div class="sl" id="rondZoomSl" style="margin-top:12px" hidden><span class="lbl">Zoom image</span><output id="o_rzoom">100 %</output><input type="range" id="rondZoom" min="100" max="400" step="0.1" value="100" aria-label="Zoom de l'image du rond"></div>
       <div class="status" id="rondStatus" role="status" aria-live="polite" style="margin-top:10px"></div>
     </div>
 
@@ -731,41 +732,43 @@ function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
 var cv = $('cv'), ctx = cv.getContext('2d');
 
 /* ---------- Rond : petite image ronde cerclée de jaune, posée sur la photo (même outil que News Statique, décembre 2026) ----------
-   Pas de PSD : mesures prises sur des visuels publiés. Taille fixe, seule la position change ; pas d'ombre.
-   Sur l'aperçu : glisser dans le rond recadre son image, la molette zoome ; Alt + glisser (ou l'interrupteur
+   Pas de PSD : mesures prises sur des visuels publiés. Position et taille réglables (r.d), contour toujours à 6 px ; pas d'ombre.
+   Sur l'aperçu : glisser dans le rond recadre son image, la molette zoome, Alt + molette change la taille du rond ; Alt + glisser (ou l'interrupteur
    « Déplacer le rond », pour le téléphone) le déplace. Rond encore vide (noir) : glisser le déplace.
    Ctrl+V, glisser-déposer et lien vont dans le rond quand on vient de toucher au rond ou à son bloc.
    La page branche l'outil avec RK.init({ get, add, remove, allowed, start, before, after, changed }) et dessine
    le rond avec RK.draw(g, rond) au-dessus du cadre / de l'ombre du fond, sous les textes.
    Les gestes sur le rond sont pris avant ceux de la photo (écoute en capture sur #wrap). */
 var ROND = {
-  d: 390,      /* diamètre extérieur, contour compris (≈ 390 px mesurés sur les visuels publiés) */
-  ring: 6,     /* contour jaune : 60 % des ≈ 10 px mesurés, arrondi à 2 px près (demande du 08/12/2026) */
+  d: 390,      /* diamètre extérieur par défaut (= 100 %), contour compris (≈ 390 px mesurés sur les visuels publiés) */
+  min: 0.5, max: 2,   /* curseur « Taille cercle » : 50 à 200 %, soit 195 à 780 px */
+  ring: 6,     /* contour jaune, le même à toutes les tailles : 60 % des ≈ 10 px mesurés, arrondi à 2 px près (demande du 08/12/2026) */
   margin: 30   /* écart minimum avec les bords de l'image */
 };
 var RK = (function(){
-  var o = null, drag = null, target = false, wheelT = null, gen = 0, sayT = null;
+  var o = null, drag = null, target = false, wheelT = null, gen = 0, sayT = null, sizing = null;
   function el(id){ return document.getElementById(id); }
   function cur(){ return o && o.allowed() ? o.get() : null; }
   function isOn(){ var r = cur(); return !!(r && r.on); }
   function fresh(p){ return { on:true, photo:null, view:{ zoom:1, px:0.5, py:0.5 }, x:p[0], y:p[1] }; }
+  /* diamètre du rond ; un rond enregistré avant le réglage de taille n'a pas de « d » : 390 px */
+  function dia(r){ return (r && r.d) || ROND.d; }
   /* zone de l'image : elle déborde de 1 px sous le contour jaune (pas de liseré entre les deux) */
-  function box(r){ var k = ROND.d/2 - ROND.ring + 1; return { x:r.x - k, y:r.y - k, w:2*k, h:2*k }; }
+  function box(r){ var k = dia(r)/2 - ROND.ring + 1; return { x:r.x - k, y:r.y - k, w:2*k, h:2*k }; }
   function ext(r){
     if (!r || !r.photo) return null;
     var B = box(r), iw = r.photo.naturalWidth || r.photo.width, ih = r.photo.naturalHeight || r.photo.height;
     var s = Math.max(B.w/iw, B.h/ih) * r.view.zoom;
     return { ex:Math.max(0, iw*s - B.w), ey:Math.max(0, ih*s - B.h), s:s, iw:iw, ih:ih, B:B };
   }
-  /* reste dans l'image, à l'écart du logo ticket (52 × 71 px) ; les textes passent par-dessus */
-  function place(x, y){
-    var R = ROND.d/2, m = ROND.margin;
+  /* reste dans l'image ; le logo ticket et les textes passent par-dessus */
+  function place(x, y, d){
+    var R = (d || ROND.d)/2, m = ROND.margin;
     x = Math.max(R + m, Math.min(W - R - m, x)); y = Math.max(R + m, Math.min(H - R - m, y));
-    if (x + R > LOGO.x - 20) y = Math.max(y, LOGO.y + 71 + 20 + R);
     return [Math.round(x), Math.round(y)];
   }
   function xy(e){ var b = cv.getBoundingClientRect(), k = W / b.width; return { x:(e.clientX - b.left)*k, y:(e.clientY - b.top)*k }; }
-  function hit(q){ var r = cur(); return !!(r && r.on) && Math.hypot(q.x - r.x, q.y - r.y) <= ROND.d/2; }
+  function hit(q){ var r = cur(); return !!(r && r.on) && Math.hypot(q.x - r.x, q.y - r.y) <= dia(r)/2; }
   function moves(alt){ var r = cur(); return alt || el('rondMoveSw').checked || !(r && r.photo); }
   function draw(g, r){
     if (!r || !r.on) return;
@@ -774,7 +777,7 @@ var RK = (function(){
     g.fillStyle = '#000'; g.fillRect(B.x, B.y, B.w, B.h);   /* rond vide : noir, en attendant son image */
     if (e) HQ.draw(g, r.photo, B.x - e.ex*v.px, B.y - e.ey*v.py, e.iw*e.s, e.ih*e.s, B);   /* photo nette (voir HQ) */
     g.restore();
-    g.save(); g.beginPath(); g.arc(r.x, r.y, ROND.d/2 - ROND.ring/2, 0, 2*Math.PI);
+    g.save(); g.beginPath(); g.arc(r.x, r.y, dia(r)/2 - ROND.ring/2, 0, 2*Math.PI);
     g.lineWidth = ROND.ring; g.strokeStyle = '#fecc00'; g.stroke(); g.restore();
   }
   function zoom(r, z, cx, cy){
@@ -787,13 +790,23 @@ var RK = (function(){
     v.py = e1.ey >= 1 ? Math.max(0, Math.min(1, (w*e1.s - ly)/e1.ey)) : 0.5;
     o.changed();
   }
-  /* panneau : « Ajouter un rond », puis image / lien / interrupteur / zoom ; caché là où le rond n'existe pas */
+  /* taille : autour du centre de départ du geste, décalé seulement si le rond touche un bord ;
+     le cadrage de l'image suit (zoom et position sont relatifs au rond) */
+  function resize(r, k){
+    if (!sizing || sizing.r !== r) sizing = { r:r, x:r.x, y:r.y };
+    sizing.k = Math.max(ROND.min, Math.min(ROND.max, k));   /* valeur non arrondie : les petits crans d'un pavé tactile s'additionnent */
+    r.d = Math.round(ROND.d * sizing.k);
+    var p = place(sizing.x, sizing.y, r.d); r.x = p[0]; r.y = p[1];
+    o.changed();
+  }
+  /* panneau : « Ajouter un rond », puis image / lien / interrupteur / taille / zoom ; caché là où le rond n'existe pas */
   function sync(){
     if (!o) return;
     var ok = o.allowed(), r = ok ? o.get() : null, on = !!(r && r.on), has = !!(r && r.photo);
     el('rondSet').hidden = !ok;
     el('rondAdd').hidden = on;
-    el('rondDel').hidden = el('rondTools').hidden = el('rondUrlRow').hidden = !on;
+    el('rondDel').hidden = el('rondTools').hidden = el('rondUrlRow').hidden = el('rondSizeSl').hidden = !on;
+    if (on){ var k = dia(r)/ROND.d*100; if (Math.abs(el('rondSize').value - k) > 0.5) el('rondSize').value = k; el('o_rsize').textContent = Math.round(k) + ' %'; }
     el('rondZoomSl').hidden = !has;
     el('rondPickTxt').textContent = has ? 'Changer l’image' : 'Importer une image';
     if (has){ el('rondZoom').value = r.view.zoom*100; el('o_rzoom').textContent = Math.round(r.view.zoom*100) + ' %'; }
@@ -833,12 +846,14 @@ var RK = (function(){
     el('rondUrl').addEventListener('keydown', function(e){ if (e.key === 'Enter'){ e.preventDefault(); loadUrl(); } });
     el('rondZoom').addEventListener('input', function(){ var r = cur(); if (r && r.photo){ o.before('zoom'); zoom(r, +this.value/100, r.x, r.y); } });
     el('rondZoom').addEventListener('change', function(){ if (o.after) o.after(); });
+    el('rondSize').addEventListener('input', function(){ var r = cur(); if (r && r.on){ o.before('size'); resize(r, +this.value/100); } });
+    el('rondSize').addEventListener('change', function(){ sizing = null; if (o.after) o.after(); });
     /* gestes sur l'aperçu : pris avant ceux de la photo quand on touche le rond */
     wrap.addEventListener('pointerdown', function(e){
       if (drag || e.target !== cv) return;
       var q = xy(e); if (!hit(q)) return;
       e.stopPropagation();
-      var r = cur(); gen++; o.before('drag');
+      var r = cur(); gen++; sizing = null; o.before('drag');
       drag = { id:e.pointerId, move:moves(e.altKey), r:r, x:q.x, y:q.y, rx:r.x, ry:r.y, px:r.view.px, py:r.view.py, e:ext(r) };
       try { cv.setPointerCapture(e.pointerId); } catch(err){}
       cv.classList.add('dragging');
@@ -849,7 +864,7 @@ var RK = (function(){
         e.stopPropagation();
         var q = xy(e), r = drag.r;
         if (drag.move){
-          var p = place(drag.rx + q.x - drag.x, drag.ry + q.y - drag.y);
+          var p = place(drag.rx + q.x - drag.x, drag.ry + q.y - drag.y, dia(r));
           if (p[0] === r.x && p[1] === r.y) return;
           r.x = p[0]; r.y = p[1];
         } else if (drag.e){
@@ -864,12 +879,14 @@ var RK = (function(){
     wrap.addEventListener('pointerup', end, true); wrap.addEventListener('pointercancel', end, true);
     wrap.addEventListener('wheel', function(e){
       if (e.target !== cv) return;
-      var q = xy(e); if (!hit(q)) return;
+      var q = xy(e), going = e.altKey && wheelT && sizing && sizing.r === cur();   /* rond réduit jusqu'à sortir de sous la souris : le geste continue */
+      if (!going && !hit(q)) return;
       e.stopPropagation(); e.preventDefault();
-      var r = cur(); if (!r.photo) return;
-      if (!wheelT) gen++;
-      o.before('wheel'); clearTimeout(wheelT); wheelT = setTimeout(function(){ wheelT = null; if (o.after) o.after(); }, 600);
+      var r = cur(); if (!r.photo && !e.altKey) return;
+      if (!wheelT){ gen++; sizing = null; }
+      o.before(e.altKey ? 'size' : 'wheel'); clearTimeout(wheelT); wheelT = setTimeout(function(){ wheelT = null; sizing = null; if (o.after) o.after(); }, 600);
       var dy = e.deltaMode === 1 ? e.deltaY*16 : e.deltaY;
+      if (e.altKey){ resize(r, (sizing && sizing.r === r ? sizing.k : dia(r)/ROND.d) * Math.exp(-dy*0.0015)); return; }   /* Alt + molette : taille du rond */
       zoom(r, r.view.zoom * Math.exp(-dy*0.0015), q.x, q.y);
     }, { capture:true, passive:false });
     /* Ctrl+V et glisser-déposer : vers le rond quand on vient de toucher au rond ou à son bloc */
@@ -1806,6 +1823,15 @@ function addSlide(){
   buildStrip(); loadPanel();
   var st = $('strip'); st.scrollLeft = st.scrollWidth;   /* on reste au bout, prêt à rajouter */
 }
+/* copie de la slide affichée, juste après elle : textes, photos, cadrages, rond, copyrights. L'intro reste unique. */
+function dupSlide(){
+  if (S().type === 'intro'){ warn('La slide d’intro ne se duplique pas : il n’y en a qu’une par carrousel.'); return; }
+  if (slides.length >= MAX){ warn(MAX + ' slides maximum : supprime une slide avant de dupliquer.'); return; }
+  blurField(); record();
+  var c = cloneVal(S()); c.id = ++uid; c.cache = null;
+  slides.splice(cur + 1, 0, c); cur++;
+  buildStrip(); loadPanel();
+}
 /* molette sur la bande des slides : défile vers la gauche / la droite */
 $('strip').addEventListener('wheel', function(e){
   if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
@@ -2344,7 +2370,7 @@ function redo(){
   if (!redoS.length){ warn('Rien à rétablir.'); return; }
   undoS.push(snap()); restore(redoS.pop());
 }
-/* raccourcis : Ctrl+Z / Ctrl+Maj+Z / Ctrl+Y, Alt+N = nouvelle slide */
+/* raccourcis : Ctrl+Z / Ctrl+Maj+Z / Ctrl+Y, Alt+N = nouvelle slide, Alt+C = dupliquer (Ctrl+D et Alt+D sont pris par les navigateurs) */
 document.addEventListener('keydown', function(e){
   var k = (e.key || '').toLowerCase(), a = document.activeElement;
   if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === 'z' || k === 'y')){
@@ -2354,6 +2380,10 @@ document.addEventListener('keydown', function(e){
     return;
   }
   if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyN'){ e.preventDefault(); addSlide(); return; }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyC'){
+    if (/^Mac/.test(navigator.platform) && a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.type !== 'range' && a.type !== 'checkbox')) return;   /* Mac, dans un champ : Option+C écrit © */
+    e.preventDefault(); if (!e.repeat) dupSlide(); return;
+  }
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.key === 'Insert'){ e.preventDefault(); addSlide(); return; }
   var typing = a && (a.isContentEditable || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /^(text|url|search|number|email)$/.test(a.type)));
@@ -2537,7 +2567,7 @@ RK.init({
   remove:function(){ delete S().rond; },
   allowed:function(){ var s = S(); return !!s && s.type !== 'split' && !(s.type === 'intro' && s.split); },
   start:function(){ return ROND_START[S().type] || ROND_START.intro; },
-  before:function(k){ if (k === 'zoom') recordFor('rondZoom'); else if (k === 'wheel') recordFor('rondWheel'); else record(); },
+  before:function(k){ if (k === 'zoom') recordFor('rondZoom'); else if (k === 'size') recordFor('rondSize'); else if (k === 'wheel') recordFor('rondWheel'); else record(); },
   after:endEdit,
   changed:function(){ schedule(true); }
 });
